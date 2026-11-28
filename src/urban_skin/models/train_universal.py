@@ -99,6 +99,7 @@ def main() -> None:
             {
                 "model_state": model.state_dict(),
                 "number_of_classes": len(manifest["classes"]) + 1,
+                "classes": manifest["classes"],
                 "architecture": args.architecture,
                 "image_size": args.image_size,
                 "dataset": args.dataset,

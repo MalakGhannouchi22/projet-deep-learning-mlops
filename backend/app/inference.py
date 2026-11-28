@@ -19,63 +19,126 @@ from urban_skin.decision.health import condition_score, priority
 
 from .schemas import ModelMetadata, PredictionResponse
 
+DATASETS = ("dacl10k", "walls", "facade", "corrosion", "floodnet")
+DEFAULT_MODEL_PATHS = {
+    "walls": "models/walls_tiny_unet_weighted.pt",
+    "facade": "models/facade_tiny_unet_weighted.pt",
+    "corrosion": "models/corrosion_tiny_unet_weighted.pt",
+    "floodnet": "models/floodnet_tiny_unet.pt",
+}
+
 
 class InferenceService:
     def __init__(self) -> None:
-        self.model_path = Path(os.getenv("MODEL_PATH", "models/urban_skin.onnx"))
-        self.model_version = os.getenv("MODEL_VERSION", "untrained")
-        self.classes = self._load_classes()
-        self._torch_model = None
+        self.model_path = Path(
+            os.getenv("MODEL_PATH", "models/dacl10k_tiny_unet_weighted.pt")
+        )
+        self.model_version = os.getenv("MODEL_VERSION", "dacl10k-weighted")
+        self.model_paths = {
+            "dacl10k": self.model_path,
+            **{
+                dataset: Path(
+                    os.getenv(
+                        f"{dataset.upper()}_MODEL_PATH",
+                        DEFAULT_MODEL_PATHS[dataset],
+                    )
+                )
+                for dataset in DEFAULT_MODEL_PATHS
+            },
+        }
+        self._model_cache: dict[str, tuple[object, int, list[str], dict[str, object]]] = {}
 
-    def _load_classes(self) -> list[str]:
-        manifest_path = Path("data/processed/dacl10k_manifest.json")
+    def _validate_dataset(self, dataset: str) -> None:
+        if dataset not in DATASETS:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Unknown dataset {dataset!r}. Choose from {', '.join(DATASETS)}.",
+            )
+
+    def _manifest_classes(self, dataset: str) -> list[str]:
+        manifest_path = Path(f"data/processed/{dataset}_manifest.json")
         if manifest_path.is_file():
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            return ["background", *manifest["classes"]]
-        return ["background", "Hollowareas", "Spalling", "Crack", "Rust"]
+            return list(manifest["classes"])
+        return []
+
+    def _model_path_for(self, dataset: str) -> Path:
+        self._validate_dataset(dataset)
+        if dataset == "dacl10k":
+            return self.model_path
+        return self.model_paths[dataset]
 
     @property
     def model_loaded(self) -> bool:
-        return self.model_path.is_file()
+        return self._model_path_for("dacl10k").is_file()
 
-    def _load_torch_model(self):
-        if self._torch_model is None and self.model_path.suffix == ".pt":
+    def _load_torch_model(
+        self, dataset: str
+    ) -> tuple[object, int, list[str], dict[str, object]]:
+        if dataset not in self._model_cache:
             import torch
 
             from urban_skin.models.segmentation import build_segmentation_model
 
-            checkpoint = torch.load(self.model_path, map_location="cpu", weights_only=True)
+            model_path = self._model_path_for(dataset)
+            if not model_path.is_file():
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=f"No trained checkpoint is configured for {dataset}.",
+                )
+            if model_path.suffix != ".pt":
+                raise HTTPException(
+                    status_code=status.HTTP_501_NOT_IMPLEMENTED,
+                    detail="ONNX inference integration is not implemented yet.",
+                )
+            torch.set_num_threads(min(8, max(1, os.cpu_count() or 1)))
+            checkpoint = torch.load(model_path, map_location="cpu", weights_only=True)
             model = build_segmentation_model(
                 checkpoint.get("architecture", "tiny_unet"),
                 checkpoint["number_of_classes"],
             )
             model.load_state_dict(checkpoint["model_state"])
             model.eval()
-            self._torch_model = (model, checkpoint["image_size"])
-        return self._torch_model
+            with torch.inference_mode():
+                model(torch.zeros(1, 3, checkpoint["image_size"], checkpoint["image_size"]))
+            classes = checkpoint.get("classes") or self._manifest_classes(dataset)
+            if len(classes) != checkpoint["number_of_classes"] - 1:
+                raise ValueError(
+                    f"Checkpoint class metadata does not match the {dataset} model output."
+                )
+            self._model_cache[dataset] = (
+                model,
+                checkpoint["image_size"],
+                classes,
+                checkpoint,
+            )
+        return self._model_cache[dataset]
 
-    def metadata(self) -> ModelMetadata:
+    def metadata(self, dataset: str = "dacl10k") -> ModelMetadata:
+        model_path = self._model_path_for(dataset)
+        classes = self._manifest_classes(dataset)
+        architecture = "PyTorch segmentation model"
+        if model_path.is_file() and model_path.suffix == ".pt":
+            _, _, checkpoint_classes, checkpoint = self._load_torch_model(dataset)
+            classes = checkpoint_classes
+            architecture = checkpoint.get("architecture", "tiny_unet")
         return ModelMetadata(
-            name="urban-skin",
-            architecture=(
-                "TinyUNet PyTorch baseline"
-                if self.model_path.suffix == ".pt"
-                else "ONNX runtime adapter"
-            ),
-            task="semantic segmentation / damage detection",
-            model_loaded=self.model_loaded,
-            model_version=self.model_version,
-            classes=self.classes,
+            name=f"urban-skin-{dataset}",
+            architecture=architecture,
+            task="semantic segmentation",
+            model_loaded=model_path.is_file(),
+            model_version=self.model_version if dataset == "dacl10k" else model_path.stem,
+            classes=["background", *classes],
         )
 
-    async def predict(self, image: UploadFile) -> PredictionResponse:
-        if not self.model_loaded:
+    async def predict(
+        self, image: UploadFile, dataset: str = "dacl10k"
+    ) -> PredictionResponse:
+        model_path = self._model_path_for(dataset)
+        if not model_path.is_file():
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=(
-                    "Model artifact is not available. Train or place an ONNX model "
-                    "at MODEL_PATH."
-                ),
+                detail=f"No trained checkpoint is configured for {dataset}.",
             )
         if image.content_type not in {"image/jpeg", "image/png", "image/webp"}:
             raise HTTPException(
@@ -92,14 +155,14 @@ class InferenceService:
                 detail="The uploaded file is not a valid image.",
             ) from exc
 
-        if self.model_path.suffix != ".pt":
+        if model_path.suffix != ".pt":
             raise HTTPException(
                 status_code=status.HTTP_501_NOT_IMPLEMENTED,
                 detail="ONNX inference integration is the next packaging milestone.",
             )
         import torch
 
-        model, image_size = self._load_torch_model()
+        model, image_size, classes, checkpoint = self._load_torch_model(dataset)
         with Image.open(io.BytesIO(contents)) as decoded:
             resized = decoded.convert("RGB").resize(
                 (image_size, image_size), Image.Resampling.BILINEAR
@@ -107,16 +170,80 @@ class InferenceService:
         image_array = np.asarray(resized, dtype=np.float32) / 255.0
         tensor = torch.from_numpy(image_array).permute(2, 0, 1).unsqueeze(0)
         started = time.perf_counter()
-        with torch.no_grad():
-            prediction = model(tensor).argmax(dim=1)[0].numpy()
+        with torch.inference_mode():
+            logits = model(tensor)
+            probabilities = logits.softmax(dim=1)
+            prediction = logits.argmax(dim=1)[0].numpy()
         latency_ms = (time.perf_counter() - started) * 1000
-        damage_fraction = float((prediction > 0).mean())
-        score = condition_score(damage_fraction, confidence=1.0)
+        total_pixels = prediction.size
+        class_percentages = {
+            class_name: round(float((prediction == class_id).sum() / total_pixels * 100), 4)
+            for class_id, class_name in enumerate(classes, start=1)
+        }
+        condition_classes = self._condition_classes(dataset, classes)
+        affected_area_percent = round(
+            sum(class_percentages.values()),
+            4,
+        )
+        condition_area_fraction = sum(
+            class_percentages[name] for name in condition_classes
+        ) / 100
+        predicted_confidence = float(probabilities.max(dim=1).values.mean().item())
+        score = None
+        priority_label = None
+        if condition_classes:
+            if dataset == "corrosion":
+                severity_weights = {
+                    name: (3 if "severe" in name.lower() else 2 if "poor" in name.lower() else 1)
+                    for name in condition_classes
+                }
+                severity_fraction = sum(
+                    class_percentages[name] * severity_weights[name]
+                    for name in condition_classes
+                ) / 300
+                score = condition_score(severity_fraction, confidence=predicted_confidence)
+            else:
+                score = condition_score(
+                    condition_area_fraction,
+                    confidence=predicted_confidence,
+                )
+            priority_label = priority(score)
         return PredictionResponse(
             filename=image.filename or "upload",
-            model_version=self.model_version,
+            dataset=dataset,
+            model_version=str(checkpoint.get("model_version", model_path.stem)),
             latency_ms=round(latency_ms, 3),
             detections=[],
+            class_percentages=class_percentages,
+            affected_area_percent=affected_area_percent,
+            mean_confidence=round(predicted_confidence, 4),
             condition_score=score,
-            priority=priority(score),
+            priority=priority_label,
         )
+
+    @staticmethod
+    def _condition_classes(dataset: str, classes: list[str]) -> list[str]:
+        if dataset == "facade":
+            return []
+        if dataset == "dacl10k":
+            damage_keywords = (
+                "crack",
+                "cavity",
+                "efflorescence",
+                "rebar",
+                "graffiti",
+                "hollow",
+                "rockpocket",
+                "rust",
+                "spall",
+                "corrosion",
+                "weathering",
+                "wetspot",
+            )
+            return [
+                name for name in classes if any(word in name.lower() for word in damage_keywords)
+            ]
+        if dataset == "floodnet":
+            relevant = {"building-flooded", "road-flooded", "water"}
+            return [name for name in classes if name in relevant]
+        return classes

@@ -22,8 +22,23 @@ class ModelMetadata(BaseModel):
 
 class PredictionResponse(BaseModel):
     filename: str
+    dataset: str = "dacl10k"
     model_version: str
     latency_ms: float
     detections: list[dict[str, object]] = Field(default_factory=list)
+    class_percentages: dict[str, float] = Field(default_factory=dict)
+    affected_area_percent: float = 0.0
+    mean_confidence: float = 0.0
     condition_score: float | None = None
     priority: str | None = None
+
+
+class BatchPredictionResponse(BaseModel):
+    dataset: str
+    area_name: str
+    image_count: int
+    average_affected_area_percent: float
+    average_condition_score: float | None = None
+    priority_counts: dict[str, int] = Field(default_factory=dict)
+    average_class_percentages: dict[str, float] = Field(default_factory=dict)
+    ranked_photos: list[PredictionResponse] = Field(default_factory=list)

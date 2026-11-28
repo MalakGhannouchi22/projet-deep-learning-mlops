@@ -7,6 +7,18 @@ import json
 from pathlib import Path
 from typing import Any
 
+FLOODNET_CLASSES = [
+    "building-flooded",
+    "building-non-flooded",
+    "road-flooded",
+    "road-non-flooded",
+    "water",
+    "tree",
+    "vehicle",
+    "pool",
+    "grass",
+]
+
 
 def _relative(path: Path) -> str:
     return path.as_posix()
@@ -107,11 +119,37 @@ def _corrosion_manifest(root: Path) -> dict[str, Any]:
     return {"dataset": root.name, "classes": sorted(labels), "records": records}
 
 
+def _floodnet_manifest(root: Path) -> dict[str, Any]:
+    records: list[dict[str, Any]] = []
+    split_names = (("train", "train"), ("val", "validation"), ("test", "test"))
+    for folder_name, split in split_names:
+        image_dir = root / folder_name / f"{folder_name}-org-img"
+        mask_dir = root / folder_name / f"{folder_name}-label-img"
+        for image_path in sorted(image_dir.glob("*")):
+            if image_path.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+                continue
+            mask_path = mask_dir / f"{image_path.stem}_lab.png"
+            if not mask_path.is_file():
+                raise FileNotFoundError(f"FloodNet label mask is missing for {image_path}")
+            records.append(
+                {
+                    "image": _relative(image_path),
+                    "mask": _relative(mask_path),
+                    "split": split,
+                    "annotations": [],
+                }
+            )
+    if not records:
+        raise ValueError(f"No paired FloodNet images and masks found under {root}")
+    return {"dataset": "floodnet", "classes": FLOODNET_CLASSES, "records": records}
+
+
 def prepare(dataset: str, data_root: Path, output_root: Path) -> dict[str, Any]:
     candidates = {
         "walls": data_root / "Building defect on walls.v4i.yolov8",
         "facade": data_root / "building-facade-segmentation-original.v6i.coco-segmentation",
         "corrosion": data_root / "Corrosion Condition State Semantic Segmentation Dataset",
+        "floodnet": data_root / "FloodNet" / "FloodNet-Supervised_v1.0",
     }
     if dataset not in candidates:
         raise ValueError(f"Unknown dataset {dataset!r}; choose from {sorted(candidates)}")
@@ -120,6 +158,7 @@ def prepare(dataset: str, data_root: Path, output_root: Path) -> dict[str, Any]:
         "walls": _wall_manifest,
         "facade": _facade_manifest,
         "corrosion": _corrosion_manifest,
+        "floodnet": _floodnet_manifest,
     }[dataset](root)
     manifest["label_to_id"] = {label: index + 1 for index, label in enumerate(manifest["classes"])}
     output = output_root / f"{dataset}_manifest.json"
@@ -135,7 +174,7 @@ def prepare(dataset: str, data_root: Path, output_root: Path) -> dict[str, Any]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("dataset", choices=("walls", "facade", "corrosion"))
+    parser.add_argument("dataset", choices=("walls", "facade", "corrosion", "floodnet"))
     parser.add_argument("--data-root", type=Path, default=Path("data"))
     parser.add_argument("--output-root", type=Path, default=Path("data/processed"))
     args = parser.parse_args()

@@ -19,6 +19,13 @@ from urban_skin.models.segmentation import build_segmentation_model
 def train(args: argparse.Namespace) -> dict[str, object]:
     random.seed(args.seed)
     torch.manual_seed(args.seed)
+    manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+    classes = manifest["classes"]
+    if len(classes) + 1 != args.number_of_classes:
+        raise ValueError(
+            f"Manifest has {len(classes) + 1} classes including background, but "
+            f"--number-of-classes={args.number_of_classes}."
+        )
     device = torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
     dataset = Dacl10kSegmentationDataset(
         Path(args.manifest), "train", args.image_size, args.max_samples
@@ -72,6 +79,8 @@ def train(args: argparse.Namespace) -> dict[str, object]:
             {
                 "model_state": model.state_dict(),
                 "number_of_classes": args.number_of_classes,
+                "classes": classes,
+                "dataset": "dacl10k",
                 "architecture": args.architecture,
                 "image_size": args.image_size,
                 "history": history,
