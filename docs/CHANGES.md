@@ -19,6 +19,18 @@ repository. Its cleanup script was not run.
   for the existing `/predict/batch` workflow. Invalid images are returned in
   an `errors` list while valid images are still analyzed; server/model errors
   such as a missing checkpoint are still reported as HTTP errors.
+- **Prediction masks are visible in the demo.** `POST /predict/visualize`
+  returns an image overlay with the standard prediction fields, and sequence
+  requests can opt in to per-photo overlays. The frontend displays an overlay
+  inspector, supports browser camera capture, and reports browser round-trip
+  time separately from model inference latency.
+- **Container builds exclude local data.** The backend and frontend now use
+  multi-stage Dockerfiles, and `.dockerignore` omits datasets, checkpoints,
+  MLflow artifacts, and local environments. Compose configuration validates,
+  but image builds remain unverified while the Docker Engine is unavailable.
+- **Technical report source added.** `docs/rapport_technique.tex` summarizes
+  the measured short-run results and limitations in French. It is not a
+  compiled PDF because no LaTeX compiler is installed here.
 
 ## Kept from the existing project
 

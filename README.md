@@ -9,7 +9,8 @@ The project is a working end-to-end baseline, not a certified engineering
 inspection tool. The current models are small experiments; their scores are
 reported honestly below, including zero and weak results. The condition score
 and repair priority are heuristic decision-support outputs, not calibrated
-structural-safety assessments.
+structural-safety assessments. The current ranking is not a geospatial or
+infrastructure-dependency cascade graph.
 
 ## What is implemented
 
@@ -19,16 +20,22 @@ structural-safety assessments.
   training, and IoU/Dice evaluation.
 - MLflow experiments separated by dataset and architecture.
 - A FastAPI service that loads local PyTorch checkpoints and supports single
-  image and batch predictions.
+  image and batch predictions, with optional class-colored mask previews.
 - A React dashboard for selecting a dataset, uploading up to 40 photos,
-  reviewing class coverage and priority summaries, and exporting JSON.
+  capturing a photo from the browser camera, reviewing class coverage and
+  predicted masks, and exporting JSON.
 - `POST /analyze` supports photo sequences and reports invalid individual files
   without discarding valid predictions.
+- The dashboard reports browser round-trip time separately from model inference
+  latency; neither is an accuracy metric.
 - Automated Python tests and linting, plus project Docker and DVC configuration.
 
 For a copy-ready demo sequence and a concise record of what was incorporated
 from the supplied patch, see [docs/RUNBOOK.md](docs/RUNBOOK.md) and
 [docs/CHANGES.md](docs/CHANGES.md).
+The French LaTeX technical report source is
+[docs/rapport_technique.tex](docs/rapport_technique.tex); it has not been
+compiled to PDF because no LaTeX compiler is installed in this environment.
 
 ## Dataset status
 
@@ -150,7 +157,9 @@ coverage into class percentages and, for supported damage types, a heuristic
 condition score and priority. Mean IoU and Dice evaluate segmentation against
 ground-truth masks; they are not the same thing as the condition score. The
 returned confidence is not calibrated, and facade categories should not be
-interpreted as damage severity.
+interpreted as damage severity. The ranking is a per-photo heuristic; no
+infrastructure dependency graph or geospatial cascade propagation is
+implemented.
 
 ## Windows setup in VS Code
 
@@ -275,8 +284,11 @@ Open <http://127.0.0.1:8000/docs> for the interactive API. Check:
 - `GET /model/metadata?dataset=floodnet` reports the selected model and class
   labels.
 - `POST /predict` predicts one image.
+- `POST /predict/visualize` predicts one image and returns a class-colored
+  overlay in `overlay_data_url`, alongside the normal prediction metrics.
 - `POST /analyze` (also available as `/predict/batch`) accepts 1–40 images, a
   dataset, and an optional area name, and returns a ranked inspection summary.
+  Set `include_overlay=true` to include class-colored previews per photo.
   Individual invalid images are listed in `errors` while valid ones are still
   analyzed. If all uploads are invalid, the API returns HTTP 400.
 
@@ -288,10 +300,13 @@ npm run dev
 ```
 
 Open <http://localhost:5173>. Select an inspection type, add photos by
-drag-and-drop or file selection, and choose **Analyze**. The dashboard shows
-the model readiness, average class coverage and condition summary, priority
-counts, and per-photo ranking. It can export the returned report as JSON.
-Predictions are research estimates and need professional review.
+drag-and-drop or file selection, or choose **Use camera** from localhost/HTTPS
+to capture a photo. Choose **Analyze** to view the model readiness, average
+class coverage and condition summary, priority counts, per-photo ranking, and
+a selectable class-colored mask preview. Browser round-trip time is shown
+separately from inference latency. The dashboard can export the returned
+report as JSON. Predicted masks and condition estimates are research outputs
+and need professional review.
 
 The default checkpoint paths are under `models/`. The checkpoints are local
 artifacts and are not committed to Git. You can override the non-DACL model
@@ -334,9 +349,13 @@ Set-Location frontend
 npm run build
 ```
 
-Docker Compose configuration is included for containerized serving, but the
-most recently verified development path is the local Python API plus Vite
-frontend. Check the service logs and `/health` when using Docker.
+The backend and static frontend Dockerfiles use separate build/runtime stages.
+`.dockerignore` keeps raw datasets, checkpoints, and local MLflow data out of
+the image build context; model files are mounted from `models/` at runtime.
+`docker compose config --quiet` passes, but the image build could not be
+verified because the local Docker Engine was not running. Start Docker Desktop
+and check `docker info` before running `docker compose up --build`. The first
+backend build downloads CPU-only PyTorch and needs a working network connection.
 
 ## Metrics and technologies
 

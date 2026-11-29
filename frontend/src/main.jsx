@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
@@ -21,6 +21,11 @@ function App() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraError, setCameraError] = useState("");
+  const [selectedOverlayIndex, setSelectedOverlayIndex] = useState(0);
+  const cameraVideoRef = useRef(null);
+  const cameraStreamRef = useRef(null);
 
   useEffect(() => {
     let active = true;
@@ -42,6 +47,19 @@ function App() {
     };
   }, [dataset]);
 
+  useEffect(() => {
+    if (cameraOpen && cameraVideoRef.current && cameraStreamRef.current) {
+      cameraVideoRef.current.srcObject = cameraStreamRef.current;
+    }
+  }, [cameraOpen]);
+
+  useEffect(
+    () => () => {
+      cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+    },
+    [],
+  );
+
   function addFiles(fileList) {
     const selected = Array.from(fileList || []).filter((file) =>
       ["image/jpeg", "image/png", "image/webp"].includes(file.type),
@@ -59,6 +77,55 @@ function App() {
     setReport(null);
   }
 
+  async function openCamera() {
+    setCameraError("");
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError("Camera capture requires a secure browser context (localhost or HTTPS).");
+      return;
+    }
+    try {
+      cameraStreamRef.current = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false,
+      });
+      setCameraOpen(true);
+    } catch (cameraRequestError) {
+      setCameraError(`Could not access the camera: ${cameraRequestError.message}`);
+    }
+  }
+
+  function closeCamera() {
+    setCameraOpen(false);
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+    cameraStreamRef.current = null;
+  }
+
+  function capturePhoto() {
+    const video = cameraVideoRef.current;
+    if (!video?.videoWidth || !video.videoHeight) {
+      setCameraError("The camera is not ready yet. Wait for the preview and try again.");
+      return;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const context = canvas.getContext("2d");
+    if (!context) {
+      setCameraError("The browser could not prepare an image canvas.");
+      return;
+    }
+    context.drawImage(video, 0, 0);
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        setCameraError("The captured frame could not be encoded as an image.");
+        return;
+      }
+      addFiles([new File([blob], `camera-${Date.now()}.jpg`, { type: "image/jpeg" })]);
+      setCameraError("");
+      closeCamera();
+    }, "image/jpeg", 0.92);
+  }
+
   async function analyze(event) {
     event.preventDefault();
     if (!files.length) return;
@@ -69,6 +136,8 @@ function App() {
     files.forEach((file) => formData.append("images", file));
     formData.append("dataset", dataset);
     formData.append("area_name", areaName.trim() || "Inspection area");
+    formData.append("include_overlay", "true");
+    const requestStartedAt = performance.now();
     try {
       const response = await fetch(`${API_URL}/analyze`, {
         method: "POST",
@@ -86,7 +155,11 @@ function App() {
           .join("; ");
         throw new Error(invalidFiles ? `${message} ${invalidFiles}` : message);
       }
-      setReport(payload);
+      setReport({
+        ...payload,
+        client_latency_ms: Math.round((performance.now() - requestStartedAt) * 10) / 10,
+      });
+      setSelectedOverlayIndex(0);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -142,14 +215,30 @@ function App() {
             <p className="eyebrow">NEW INSPECTION</p>
             <h2>Upload an image sequence</h2>
           </div>
-          <span className="step-label">01 / ANALYZE</span>
+          <div className="workspace-actions">
+            <button className="secondary-button" type="button" onClick={openCamera}>
+              Use camera
+            </button>
+            <span className="step-label">01 / ANALYZE</span>
+          </div>
         </div>
+        {cameraError && <p className="error-message" role="alert">{cameraError}</p>}
 
         <form className="inspection-form" onSubmit={analyze}>
           <div className="form-grid">
             <label className="field">
               <span>Dataset / inspection type</span>
-              <select value={dataset} onChange={(event) => setDataset(event.target.value)}>
+              <select
+                value={dataset}
+                onChange={(event) => {
+                  const nextDataset = event.target.value;
+                  if (nextDataset !== dataset && files.length > 0) {
+                    setFiles([]);
+                    setError("Selected photos were cleared because each dataset requires its matching model.");
+                  }
+                  setDataset(nextDataset);
+                }}
+              >
                 {DATASETS.map((item) => (
                   <option key={item.id} value={item.id}>{item.label}</option>
                 ))}
@@ -192,7 +281,7 @@ function App() {
             <div className="file-list">
               <div className="file-list-heading">
                 <strong>{files.length} photo{files.length === 1 ? "" : "s"} selected</strong>
-                <button type="button" className="text-button" onClick={() => setFiles([])}>
+                <button type="button" className="text-button" onClick={() => { setFiles([]); setReport(null); }}>
                   Clear selection
                 </button>
               </div>
@@ -236,9 +325,12 @@ function App() {
               <p className="eyebrow">INSPECTION SUMMARY · {report.dataset.toUpperCase()}</p>
               <h2>{report.area_name}</h2>
             </div>
-            <button className="secondary-button" type="button" onClick={exportReport}>
-              Export JSON <span>↓</span>
-            </button>
+            <div className="report-actions">
+              <span className="client-latency">Browser round-trip {report.client_latency_ms} ms</span>
+              <button className="secondary-button" type="button" onClick={exportReport}>
+                Export JSON <span>↓</span>
+              </button>
+            </div>
           </div>
           <div className="summary-grid">
             <article className="summary-card">
@@ -286,6 +378,37 @@ function App() {
           </article>
 
           <article className="report-panel">
+            <div className="panel-heading overlay-heading">
+                <div><p className="eyebrow">MODEL OUTPUT</p><h3>Predicted damage mask</h3></div>
+                <label className="overlay-picker">
+                  <span>Photo</span>
+                  <select
+                    value={selectedOverlayIndex}
+                    onChange={(event) => setSelectedOverlayIndex(Number(event.target.value))}
+                  >
+                    {report.ranked_photos.map((photo, index) => (
+                      <option key={`${photo.filename}-${index}`} value={index}>
+                        {photo.filename}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+            </div>
+            {report.ranked_photos[selectedOverlayIndex]?.overlay_data_url ? (
+                <img
+                  className="prediction-overlay"
+                  src={report.ranked_photos[selectedOverlayIndex].overlay_data_url}
+                  alt={`Predicted class mask for ${report.ranked_photos[selectedOverlayIndex].filename}`}
+                />
+            ) : (
+                <p className="overlay-unavailable">No mask preview was returned for this photo.</p>
+            )}
+            <p className="overlay-caption">
+                Colors show predicted foreground classes blended over the uploaded photo. This is a model output, not ground truth.
+            </p>
+          </article>
+
+          <article className="report-panel">
             <div className="panel-heading">
               <div><p className="eyebrow">PHOTO REVIEW</p><h3>Attention ranking</h3></div>
               <span>Sorted by estimated priority and area</span>
@@ -324,6 +447,23 @@ function App() {
         <span>URBAN SKIN · DEEP LEARNING + MLOPS</span>
         <span>Local-first · Dataset-specific models · Human review required</span>
       </footer>
+
+      {cameraOpen && (
+        <div className="camera-backdrop" role="presentation">
+          <section className="camera-dialog" role="dialog" aria-modal="true" aria-labelledby="camera-title">
+            <div className="panel-heading">
+              <div><p className="eyebrow">LIVE CAPTURE</p><h3 id="camera-title">Take an inspection photo</h3></div>
+              <button className="text-button" type="button" onClick={closeCamera}>Close</button>
+            </div>
+            <video ref={cameraVideoRef} autoPlay playsInline muted />
+            {cameraError && <p className="error-message" role="alert">{cameraError}</p>}
+            <div className="camera-actions">
+              <button className="secondary-button" type="button" onClick={closeCamera}>Cancel</button>
+              <button className="primary-button" type="button" onClick={capturePhoto}>Capture photo</button>
+            </div>
+          </section>
+        </div>
+      )}
     </main>
   );
 }

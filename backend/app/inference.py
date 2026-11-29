@@ -1,10 +1,9 @@
-"""Model loading and inference boundary.
-
-The service deliberately fails clearly until a trained ONNX artifact is supplied.
-"""
+"""Model loading and inference boundary for local PyTorch checkpoints."""
 
 from __future__ import annotations
 
+import base64
+import colorsys
 import io
 import json
 import os
@@ -132,7 +131,10 @@ class InferenceService:
         )
 
     async def predict(
-        self, image: UploadFile, dataset: str = "dacl10k"
+        self,
+        image: UploadFile,
+        dataset: str = "dacl10k",
+        include_overlay: bool = False,
     ) -> PredictionResponse:
         model_path = self._model_path_for(dataset)
         if not model_path.is_file():
@@ -164,7 +166,8 @@ class InferenceService:
 
         model, image_size, classes, checkpoint = self._load_torch_model(dataset)
         with Image.open(io.BytesIO(contents)) as decoded:
-            resized = decoded.convert("RGB").resize(
+            original = decoded.convert("RGB")
+            resized = original.resize(
                 (image_size, image_size), Image.Resampling.BILINEAR
             )
         image_array = np.asarray(resized, dtype=np.float32) / 255.0
@@ -189,6 +192,11 @@ class InferenceService:
             class_percentages[name] for name in condition_classes
         ) / 100
         predicted_confidence = float(probabilities.max(dim=1).values.mean().item())
+        overlay_data_url = (
+            self._create_overlay_data_url(original, prediction, len(classes))
+            if include_overlay
+            else None
+        )
         score = None
         priority_label = None
         if condition_classes:
@@ -219,7 +227,41 @@ class InferenceService:
             mean_confidence=round(predicted_confidence, 4),
             condition_score=score,
             priority=priority_label,
+            overlay_data_url=overlay_data_url,
         )
+
+    @staticmethod
+    def _create_overlay_data_url(
+        original: Image.Image, prediction: np.ndarray, class_count: int
+    ) -> str:
+        max_side = 1024
+        scale = min(1.0, max_side / max(original.size))
+        size = (
+            max(1, round(original.width * scale)),
+            max(1, round(original.height * scale)),
+        )
+        base = original.resize(size, Image.Resampling.BILINEAR)
+        mask = Image.fromarray(prediction.astype(np.uint8)).resize(
+            size, Image.Resampling.NEAREST
+        )
+        base_array = np.asarray(base, dtype=np.uint8).copy()
+        mask_array = np.asarray(mask, dtype=np.uint8)
+        palette = np.zeros((class_count + 1, 3), dtype=np.uint8)
+        for class_id in range(1, class_count + 1):
+            hue = (class_id * 0.618033988749895) % 1
+            palette[class_id] = np.asarray(
+                colorsys.hsv_to_rgb(hue, 0.75, 0.95)
+            ) * 255
+        foreground = mask_array > 0
+        if foreground.any():
+            colored = palette[mask_array[foreground]]
+            base_array[foreground] = (
+                0.55 * base_array[foreground] + 0.45 * colored
+            ).astype(np.uint8)
+        output = io.BytesIO()
+        Image.fromarray(base_array).save(output, format="JPEG", quality=86, optimize=True)
+        encoded = base64.b64encode(output.getvalue()).decode("ascii")
+        return f"data:image/jpeg;base64,{encoded}"
 
     @staticmethod
     def _condition_classes(dataset: str, classes: list[str]) -> list[str]:

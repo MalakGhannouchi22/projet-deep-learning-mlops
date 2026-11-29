@@ -31,6 +31,7 @@ class PredictionResponse(BaseModel):
     mean_confidence: float = 0.0
     condition_score: float | None = None
     priority: str | None = None
+    overlay_data_url: str | None = None
 
 
 class FileError(BaseModel):

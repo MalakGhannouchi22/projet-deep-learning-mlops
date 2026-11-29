@@ -1,0 +1,12 @@
+.git
+.venv
+**/__pycache__
+**/*.py[cod]
+data/
+models/
+mlruns/
+artifacts/
+frontend/node_modules/
+frontend/dist/
+*.zip
+*.7z

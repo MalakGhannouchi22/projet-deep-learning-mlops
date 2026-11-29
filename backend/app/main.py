@@ -61,12 +61,24 @@ async def predict(image: UploadFile, dataset: str = "dacl10k") -> PredictionResp
     return await service.predict(image, dataset)
 
 
+@app.post(
+    "/predict/visualize",
+    response_model=PredictionResponse,
+    tags=["inference"],
+)
+async def predict_visualize(
+    image: UploadFile, dataset: str = "dacl10k"
+) -> PredictionResponse:
+    return await service.predict(image, dataset, include_overlay=True)
+
+
 @app.post("/analyze", response_model=BatchPredictionResponse, tags=["inference"])
 @app.post("/predict/batch", response_model=BatchPredictionResponse, tags=["inference"])
 async def predict_batch(
     images: list[UploadFile] = File(...),
     dataset: str = Form("dacl10k"),
     area_name: str = Form("Inspection area", min_length=1, max_length=100),
+    include_overlay: bool = Form(False),
 ) -> BatchPredictionResponse:
     if dataset not in DATASETS:
         raise HTTPException(
@@ -83,7 +95,9 @@ async def predict_batch(
     errors = []
     for image in images:
         try:
-            predictions.append(await service.predict(image, dataset))
+            predictions.append(
+                await service.predict(image, dataset, include_overlay=include_overlay)
+            )
         except HTTPException as exc:
             if exc.status_code != 400:
                 raise
