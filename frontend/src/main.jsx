@@ -70,12 +70,22 @@ function App() {
     formData.append("dataset", dataset);
     formData.append("area_name", areaName.trim() || "Inspection area");
     try {
-      const response = await fetch(`${API_URL}/predict/batch`, {
+      const response = await fetch(`${API_URL}/analyze`, {
         method: "POST",
         body: formData,
       });
       const payload = await response.json();
-      if (!response.ok) throw new Error(payload.detail || "Inspection failed");
+      if (!response.ok) {
+        const detail = payload.detail;
+        const message =
+          typeof detail === "string"
+            ? detail
+            : detail?.message || "Inspection failed";
+        const invalidFiles = detail?.errors
+          ?.map((item) => `${item.filename}: ${item.detail}`)
+          .join("; ");
+        throw new Error(invalidFiles ? `${message} ${invalidFiles}` : message);
+      }
       setReport(payload);
     } catch (requestError) {
       setError(requestError.message);
@@ -215,6 +225,12 @@ function App() {
 
       {report && (
         <section className="report">
+          {report.errors?.length > 0 && (
+            <p className="error-message" role="status">
+              {report.errors.length} photo{report.errors.length === 1 ? "" : "s"} skipped:
+              {" "}{report.errors.map((item) => `${item.filename} (${item.detail})`).join("; ")}
+            </p>
+          )}
           <div className="section-heading report-title">
             <div>
               <p className="eyebrow">INSPECTION SUMMARY · {report.dataset.toUpperCase()}</p>

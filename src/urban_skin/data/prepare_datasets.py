@@ -68,12 +68,20 @@ def _facade_manifest(root: Path) -> dict[str, Any]:
             grouped.setdefault(int(annotation["image_id"]), []).append(annotation)
         for image_id, image in images.items():
             annotations = []
+            width, height = float(image["width"]), float(image["height"])
+            if width <= 0 or height <= 0:
+                raise ValueError(f"Invalid image dimensions for COCO image {image_id}")
             for annotation in grouped.get(image_id, []):
                 segmentation = annotation.get("segmentation", [])
+                if not isinstance(segmentation, list):
+                    continue
                 for polygon in segmentation:
-                    if len(polygon) < 6:
+                    if not isinstance(polygon, list) or len(polygon) < 6 or len(polygon) % 2:
                         continue
-                    points = [[polygon[i], polygon[i + 1]] for i in range(0, len(polygon), 2)]
+                    points = [
+                        [polygon[i] / width, polygon[i + 1] / height]
+                        for i in range(0, len(polygon), 2)
+                    ]
                     annotations.append(
                         {"label": classes[int(annotation["category_id"])], "points": [points]}
                     )

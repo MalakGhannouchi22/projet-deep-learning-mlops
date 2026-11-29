@@ -61,6 +61,7 @@ async def predict(image: UploadFile, dataset: str = "dacl10k") -> PredictionResp
     return await service.predict(image, dataset)
 
 
+@app.post("/analyze", response_model=BatchPredictionResponse, tags=["inference"])
 @app.post("/predict/batch", response_model=BatchPredictionResponse, tags=["inference"])
 async def predict_batch(
     images: list[UploadFile] = File(...),
@@ -78,7 +79,25 @@ async def predict_batch(
             detail="Upload between 1 and 40 images per inspection.",
         )
 
-    predictions = [await service.predict(image, dataset) for image in images]
+    predictions = []
+    errors = []
+    for image in images:
+        try:
+            predictions.append(await service.predict(image, dataset))
+        except HTTPException as exc:
+            if exc.status_code != 400:
+                raise
+            errors.append(
+                {
+                    "filename": image.filename or "upload",
+                    "detail": str(exc.detail),
+                }
+            )
+    if not predictions:
+        raise HTTPException(
+            status_code=400,
+            detail={"message": "No valid images were uploaded.", "errors": errors},
+        )
     priorities = ("urgent", "planned", "monitor")
     priority_counts = {
         label: sum(result.priority == label for result in predictions) for label in priorities
@@ -116,4 +135,5 @@ async def predict_batch(
         priority_counts=priority_counts,
         average_class_percentages=average_class_percentages,
         ranked_photos=ranked,
+        errors=errors,
     )

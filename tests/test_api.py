@@ -41,8 +41,9 @@ def test_predict_returns_service_unavailable_without_weights() -> None:
     assert "No trained checkpoint" in response.json()["detail"]
 
 
+@pytest.mark.parametrize("endpoint", ["/analyze", "/predict/batch"])
 def test_batch_prediction_returns_per_class_inspection_summary(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    endpoint: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     checkpoint_path = tmp_path / "tiny-test.pt"
     torch.manual_seed(7)
@@ -63,11 +64,12 @@ def test_batch_prediction_returns_per_class_inspection_summary(
     Image.new("RGB", (20, 20), (120, 80, 60)).save(image, format="PNG")
 
     response = client.post(
-        "/predict/batch",
+        endpoint,
         data={"dataset": "dacl10k", "area_name": "North bridge"},
         files=[
             ("images", ("photo-a.png", image.getvalue(), "image/png")),
             ("images", ("photo-b.png", image.getvalue(), "image/png")),
+            ("images", ("notes.txt", b"not an image", "text/plain")),
         ],
     )
 
@@ -78,3 +80,9 @@ def test_batch_prediction_returns_per_class_inspection_summary(
     assert len(result["ranked_photos"]) == 2
     assert "Crack" in result["average_class_percentages"]
     assert 0 <= result["average_affected_area_percent"] <= 100
+    assert result["errors"] == [
+        {
+            "filename": "notes.txt",
+            "detail": "Only JPEG, PNG, and WebP images are accepted.",
+        }
+    ]

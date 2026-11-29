@@ -7,6 +7,43 @@ from urban_skin.data.prepare_datasets import prepare
 from urban_skin.data.universal_segmentation_dataset import UniversalSegmentationDataset
 
 
+def test_facade_manifest_normalizes_coco_pixel_polygons(tmp_path) -> None:
+    dataset_root = tmp_path / "building-facade-segmentation-original.v6i.coco-segmentation"
+    for split in ("train", "valid", "test"):
+        split_root = dataset_root / split
+        split_root.mkdir(parents=True)
+        Image.new("RGB", (100, 50), (100, 120, 140)).save(split_root / "photo.png")
+        payload = {
+            "categories": [{"id": 0, "name": "facade"}],
+            "images": [
+                {"id": 1, "file_name": "photo.png", "width": 100, "height": 50}
+            ],
+            "annotations": [
+                {
+                    "id": 1,
+                    "image_id": 1,
+                    "category_id": 0,
+                    "segmentation": [[10, 5, 50, 5, 50, 25, 10, 25]],
+                }
+            ],
+        }
+        (split_root / "_annotations.coco.json").write_text(
+            json.dumps(payload), encoding="utf-8"
+        )
+
+    manifest_path = tmp_path / "processed" / "facade_manifest.json"
+    prepare("facade", tmp_path, tmp_path / "processed")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    points = manifest["records"][0]["annotations"][0]["points"][0]
+
+    assert points[0] == [0.1, 0.1]
+    assert points[2] == [0.5, 0.5]
+    validation_data = UniversalSegmentationDataset(manifest_path, "validation", image_size=16)
+    _, mask = validation_data[0]
+    assert mask.max().item() == 1
+    assert mask.sum().item() > 0
+
+
 def test_floodnet_manifest_preserves_splits_and_class_ids(tmp_path) -> None:
     dataset_root = tmp_path / "FloodNet" / "FloodNet-Supervised_v1.0"
     for folder, filename, image_value, mask_value in (

@@ -22,7 +22,13 @@ structural-safety assessments.
   image and batch predictions.
 - A React dashboard for selecting a dataset, uploading up to 40 photos,
   reviewing class coverage and priority summaries, and exporting JSON.
+- `POST /analyze` supports photo sequences and reports invalid individual files
+  without discarding valid predictions.
 - Automated Python tests and linting, plus project Docker and DVC configuration.
+
+For a copy-ready demo sequence and a concise record of what was incorporated
+from the supplied patch, see [docs/RUNBOOK.md](docs/RUNBOOK.md) and
+[docs/CHANGES.md](docs/CHANGES.md).
 
 ## Dataset status
 
@@ -86,8 +92,8 @@ limit, not the complete validation set.
 | --- | --- | ---: | ---: | ---: | ---: |
 | DACL10K | Tiny U-Net | 128 samples, 2 epochs | 128 | 0.000000 | 0.000000 |
 | DACL10K | Residual U-Net | 128 samples, 2 epochs | 128 | 0.000000 | 0.000000 |
-| Building facade | Tiny U-Net | 128 samples, 2 epochs | 108 | 0.000000 | 0.000000 |
-| Building facade | Residual U-Net | 128 samples, 2 epochs | 108 | 0.000000 | 0.000000 |
+| Building facade | Tiny U-Net | 128 samples, 2 epochs | 108 | 0.058027 | 0.073439 |
+| Building facade | Residual U-Net | 128 samples, 2 epochs | 108 | 0.056700 | 0.073100 |
 | Corrosion | Tiny U-Net | 128 samples, 2 epochs | 44 | 0.006317 | 0.012554 |
 | Corrosion | Residual U-Net | 128 samples, 2 epochs | 44 | 0.350184 | 0.518721 |
 | FloodNet | Tiny U-Net | 64 samples, 1 epoch | 64 | 0.068282 | 0.088319 |
@@ -99,13 +105,15 @@ scored IoU `0.368003` and Dice `0.538015` on its recorded validation sample.
 Because its training budget differs, it should not be treated as a direct
 comparison to the 128-sample runs.
 
-Zero scores on DACL10K and facade mean these short runs did not overlap the
-ground-truth foreground classes in the evaluated subset. This is a useful
-diagnostic, not a successful model result. FloodNet's small-run score is also
-low. Next work should include inspecting masks and predictions, increasing the
-training budget, validating class mappings, and comparing stronger models.
-Classes absent from an evaluated subset may have no per-class score; `null`
-means the class had no union in that subset.
+The earlier facade zero scores came from a data-preparation bug: COCO polygon
+coordinates were in pixels but the loader expected normalized coordinates.
+After correcting the adapter and retraining both models on the same small
+budget, their IoU scores were 0.058027 and 0.056700. Both remain weak, so more
+training and per-class diagnosis are needed. DACL10K's short-run scores are
+still zero; the local label scan did not confirm the patch's multi-ring
+explanation. FloodNet's small-run score is also low. Classes absent from an
+evaluated subset may have no per-class score; `null` means the class had no
+union in that subset.
 
 ## Project architecture
 
@@ -267,8 +275,10 @@ Open <http://127.0.0.1:8000/docs> for the interactive API. Check:
 - `GET /model/metadata?dataset=floodnet` reports the selected model and class
   labels.
 - `POST /predict` predicts one image.
-- `POST /predict/batch` accepts 1–40 images, a dataset, and an optional area
-  name, and returns a ranked inspection summary.
+- `POST /analyze` (also available as `/predict/batch`) accepts 1–40 images, a
+  dataset, and an optional area name, and returns a ranked inspection summary.
+  Individual invalid images are listed in `errors` while valid ones are still
+  analyzed. If all uploads are invalid, the API returns HTTP 400.
 
 In a second terminal, start the React app:
 

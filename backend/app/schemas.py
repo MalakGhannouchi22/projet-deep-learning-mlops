@@ -33,6 +33,11 @@ class PredictionResponse(BaseModel):
     priority: str | None = None
 
 
+class FileError(BaseModel):
+    filename: str
+    detail: str
+
+
 class BatchPredictionResponse(BaseModel):
     dataset: str
     area_name: str
@@ -42,3 +47,4 @@ class BatchPredictionResponse(BaseModel):
     priority_counts: dict[str, int] = Field(default_factory=dict)
     average_class_percentages: dict[str, float] = Field(default_factory=dict)
     ranked_photos: list[PredictionResponse] = Field(default_factory=list)
+    errors: list[FileError] = Field(default_factory=list)

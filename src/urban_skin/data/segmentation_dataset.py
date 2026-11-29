@@ -40,11 +40,13 @@ class Dacl10kSegmentationDataset(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         mask = Image.new("L", (self.image_size, self.image_size), 0)
         draw = ImageDraw.Draw(mask)
         for annotation in record["annotations"]:
-            points = annotation["points"][0]
-            scaled = [
-                (point[0] * self.image_size, point[1] * self.image_size) for point in points
-            ]
-            draw.polygon(scaled, fill=self.label_to_id[annotation["label"]])
+            for ring in annotation["points"]:
+                if len(ring) < 3:
+                    continue
+                scaled = [
+                    (point[0] * self.image_size, point[1] * self.image_size) for point in ring
+                ]
+                draw.polygon(scaled, fill=self.label_to_id[annotation["label"]])
         image_array = np.asarray(image, dtype=np.float32) / 255.0
         mask_array = np.asarray(mask, dtype=np.int64)
         return (

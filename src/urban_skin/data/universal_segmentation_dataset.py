@@ -47,9 +47,11 @@ class UniversalSegmentationDataset(Dataset[tuple[torch.Tensor, torch.Tensor]]):
             mask = Image.new("L", (self.image_size, self.image_size), 0)
             draw = ImageDraw.Draw(mask)
             for annotation in record["annotations"]:
-                points = annotation["points"][0]
-                scaled = [(x * self.image_size, y * self.image_size) for x, y in points]
-                draw.polygon(scaled, fill=self.label_to_id[annotation["label"]])
+                for ring in annotation["points"]:
+                    if len(ring) < 3:
+                        continue
+                    scaled = [(x * self.image_size, y * self.image_size) for x, y in ring]
+                    draw.polygon(scaled, fill=self.label_to_id[annotation["label"]])
             mask_array = np.asarray(mask, dtype=np.int64)
         image_array = np.asarray(image, dtype=np.float32) / 255.0
         return torch.from_numpy(image_array).permute(2, 0, 1), torch.from_numpy(mask_array)
